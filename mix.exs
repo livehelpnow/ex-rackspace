@@ -19,14 +19,13 @@ defmodule Rackspace.Mixfile do
 
   def application do
     [
-      extra_applications: [:logger, :runtime_tools],
+      extra_applications: [:logger],
       mod: {Rackspace, []}
     ]
   end
 
   defp deps do
     [
-      {:ibrowse, "~> 4.2"},
       {:req, "~> 0.4"},
       {:jason, "~> 1.0"},
       {:excoveralls, "~> 0.7", only: :test}
