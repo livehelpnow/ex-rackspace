@@ -30,34 +30,37 @@ defmodule Rackspace.Api.CloudFiles.Container do
     end
   """
   def list(opts \\ []) do
-    get_auth()
-    region = opts[:region] || Application.get_env(:rackspace, :default_region)
-    url = "#{base_url(region)}?format=json"
-    resp = request_get(url, opts)
+    with {:ok, _auth} <- get_auth() do
+      region = opts[:region] || Application.get_env(:rackspace, :default_region)
+      url = "#{base_url(region)}?format=json"
+      resp = request_get(url, opts)
 
-    case validate_resp(resp) do
-      {:ok, data} ->
-        data
-        |> Map.get(:body)
-        |> Enum.reduce([], fn container, acc ->
-          [
-            %__MODULE__{
-              name: container["name"],
-              count: container["count"],
-              bytes: container["bytes"]
-            }
-            | acc
-          ]
-        end)
+      case validate_resp(resp) do
+        {:ok, data} ->
+          data
+          |> Map.get(:body)
+          |> Enum.reduce([], fn container, acc ->
+            [
+              %__MODULE__{
+                name: container["name"],
+                count: container["count"],
+                bytes: container["bytes"]
+              }
+              | acc
+            ]
+          end)
 
-      {:error, error} ->
-        error
+        {:error, error} ->
+          error
+      end
+    else
+      {:error, error} -> error
     end
   end
 
   def put(container, opts \\ []) do
-    with {:ok, path} <- container_path(container) do
-      get_auth()
+    with {:ok, path} <- container_path(container),
+         {:ok, _auth} <- get_auth() do
       region = opts[:region] || Application.get_env(:rackspace, :default_region)
       url = "#{base_url(region)}/#{path}?format=json"
       resp = request_put(url, <<>>, opts)
@@ -72,8 +75,8 @@ defmodule Rackspace.Api.CloudFiles.Container do
   end
 
   def delete(container, opts \\ []) do
-    with {:ok, path} <- container_path(container) do
-      get_auth()
+    with {:ok, path} <- container_path(container),
+         {:ok, _auth} <- get_auth() do
       region = opts[:region] || Application.get_env(:rackspace, :default_region)
       url = "#{base_url(region)}/#{path}?format=json"
       resp = request_delete(url, opts)

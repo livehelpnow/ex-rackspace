@@ -127,19 +127,24 @@ defmodule Rackspace.Api.Base do
         end
       end
 
+      # Returns {:ok, auth} or {:error, %Rackspace.Error{}} carrying the identity failure.
+      # Never raises: this runs inside the host application's processes.
       defp get_auth do
         auth = Rackspace.Config.get()
 
         if auth[:token] == nil || expired?() do
           case Rackspace.Api.Identity.request() do
             {:ok} ->
-              Rackspace.Config.get()
+              {:ok, Rackspace.Config.get()}
 
-            {:error, error} ->
-              raise "fail to authenticate"
+            {:error, %Rackspace.Error{} = error} ->
+              {:error, error}
+
+            {:error, other} ->
+              {:error, %Rackspace.Error{code: 0, message: inspect(other)}}
           end
         else
-          Rackspace.Config.get()
+          {:ok, auth}
         end
       end
 
@@ -153,6 +158,10 @@ defmodule Rackspace.Api.Base do
             # validation and conflict errors in case 4XX errors and 500 should have empty body
             {:error, %Rackspace.Error{code: status_code, message: message}}
 
+          # Auth and token errors from get_auth/0 pass through with their code intact.
+          {:error, %Rackspace.Error{} = error} ->
+            {:error, error}
+
           {:error, exception} ->
             {:error, %Rackspace.Error{code: 0, message: Exception.message(exception)}}
         end
@@ -160,7 +169,7 @@ defmodule Rackspace.Api.Base do
 
       defp request_get(url, params \\ [], opts \\ []) do
         case get_auth() do
-          %{token: token} when is_nil(token) == false ->
+          {:ok, %{token: token}} when is_nil(token) == false ->
             timeout = Application.get_env(:rackspace, :timeout) || 5_000
             timeout = Keyword.get(opts, :timout, timeout)
 
@@ -173,14 +182,17 @@ defmodule Rackspace.Api.Base do
               raw: true
             )
 
-          _ ->
-            %Rackspace.Error{code: 0, message: "token_expired"}
+          {:ok, _auth} ->
+            {:error, %Rackspace.Error{code: 0, message: "token_expired"}}
+
+          {:error, error} ->
+            {:error, error}
         end
       end
 
       defp request_post(url, body \\ <<>>, params \\ [], opts \\ []) do
         case get_auth() do
-          %{token: token} when is_nil(token) == false ->
+          {:ok, %{token: token}} when is_nil(token) == false ->
             timeout = Application.get_env(:rackspace, :timeout) || 5_000
             timeout = Keyword.get(opts, :timout, timeout)
 
@@ -193,14 +205,17 @@ defmodule Rackspace.Api.Base do
               receive_timeout: timeout
             )
 
-          _ ->
-            %Rackspace.Error{code: 0, message: "token_expired"}
+          {:ok, _auth} ->
+            {:error, %Rackspace.Error{code: 0, message: "token_expired"}}
+
+          {:error, error} ->
+            {:error, error}
         end
       end
 
       defp request_put(url, body \\ <<>>, params \\ [], opts \\ []) do
         case get_auth() do
-          %{token: token} when is_nil(token) == false ->
+          {:ok, %{token: token}} when is_nil(token) == false ->
             timeout = Application.get_env(:rackspace, :timeout) || 5_000
             timeout = Keyword.get(opts, :timout, timeout)
             expire_at = Keyword.get(params, :expire_at, 63_072_000)
@@ -230,14 +245,17 @@ defmodule Rackspace.Api.Base do
               receive_timeout: timeout
             )
 
-          _ ->
-            %Rackspace.Error{code: 0, message: "token_expired"}
+          {:ok, _auth} ->
+            {:error, %Rackspace.Error{code: 0, message: "token_expired"}}
+
+          {:error, error} ->
+            {:error, error}
         end
       end
 
       defp request_delete(url, params \\ [], opts \\ [], body \\ <<>>) do
         case get_auth() do
-          %{token: token} when is_nil(token) == false ->
+          {:ok, %{token: token}} when is_nil(token) == false ->
             content_type = opts[:content_type] || "application/json"
             accept = opts[:accept] || "application/json"
             timeout = Application.get_env(:rackspace, :timeout) || 5_000
@@ -256,8 +274,11 @@ defmodule Rackspace.Api.Base do
               receive_timeout: timeout
             )
 
-          _ ->
-            %Rackspace.Error{code: 0, message: "token_expired"}
+          {:ok, _auth} ->
+            {:error, %Rackspace.Error{code: 0, message: "token_expired"}}
+
+          {:error, error} ->
+            {:error, error}
         end
       end
 

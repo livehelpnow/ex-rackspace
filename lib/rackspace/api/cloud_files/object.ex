@@ -13,8 +13,8 @@ defmodule Rackspace.Api.CloudFiles.Object do
   use Rackspace.Api.Base, service: :cloud_files
 
   def list(container, opts \\ []) do
-    with {:ok, path} <- container_path(container) do
-      get_auth()
+    with {:ok, path} <- container_path(container),
+         {:ok, _auth} <- get_auth() do
       region = opts[:region] || Application.get_env(:rackspace, :default_region)
       url = "#{base_url(region)}/#{path}?format=json"
       resp = request_get(url, opts)
@@ -44,8 +44,8 @@ defmodule Rackspace.Api.CloudFiles.Object do
   end
 
   def get(container, object, opts \\ []) do
-    with {:ok, path} <- object_path(container, object) do
-      get_auth()
+    with {:ok, path} <- object_path(container, object),
+         {:ok, _auth} <- get_auth() do
       region = opts[:region] || Application.get_env(:rackspace, :default_region)
       url = "#{base_url(region)}/#{path}?format=json"
       resp = request_get(url, opts)
@@ -94,8 +94,8 @@ defmodule Rackspace.Api.CloudFiles.Object do
   end
 
   def put(container, name, data, opts \\ []) do
-    with {:ok, path} <- object_path(container, name) do
-      get_auth()
+    with {:ok, path} <- object_path(container, name),
+         {:ok, _auth} <- get_auth() do
       region = opts[:region] || Application.get_env(:rackspace, :default_region)
       url = "#{base_url(region)}/#{path}?format=json"
       resp = request_put(url, data, opts)
@@ -110,8 +110,8 @@ defmodule Rackspace.Api.CloudFiles.Object do
   end
 
   def delete(container, object, opts \\ []) do
-    with {:ok, path} <- object_path(container, object) do
-      get_auth()
+    with {:ok, path} <- object_path(container, object),
+         {:ok, _auth} <- get_auth() do
       region = opts[:region] || Application.get_env(:rackspace, :default_region)
       url = "#{base_url(region)}/#{path}?format=json"
       resp = request_delete(url)
@@ -126,8 +126,8 @@ defmodule Rackspace.Api.CloudFiles.Object do
   end
 
   def delete_multiple_objects(container, objects, opts \\ []) do
-    with {:ok, paths} <- object_paths(container, objects) do
-      get_auth()
+    with {:ok, paths} <- object_paths(container, objects),
+         {:ok, _auth} <- get_auth() do
       region = opts[:region] || Application.get_env(:rackspace, :default_region)
       body = Enum.join(paths, "\n")
       url = "#{base_url(region)}?format=json&bulk-delete=true"
