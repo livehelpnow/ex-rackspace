@@ -33,8 +33,11 @@ defmodule Rackspace.Api.Identity do
       end
       |> Jason.encode!()
 
-    safe_json = Regex.replace(~r/"apiKey":"[^"]+"/, json, ~s("api_key": "RETRACTED"))
-    Logger.debug("Json: #{inspect(safe_json)}")
+    # Never log the request body: it carries the password or api key.
+    Logger.debug(
+      "Rackspace identity: authenticating #{inspect(auth[:username])} " <>
+        "with #{if auth[:password], do: "password", else: "api key"}"
+    )
 
     resp =
       Req.post("https://identity.api.rackspacecloud.com/v2.0/tokens",
@@ -49,7 +52,11 @@ defmodule Rackspace.Api.Identity do
           resp
           |> Map.get(:body)
 
-        Logger.debug("Resp: #{inspect(body)}")
+        # Never log the response body: it carries the auth token and full service catalog.
+        Logger.debug(
+          "Rackspace identity: authenticated, token expires #{body["access"]["token"]["expires"]}, " <>
+            "default region #{inspect(body["access"]["user"]["RAX-AUTH:defaultRegion"])}"
+        )
 
         %{token: body["access"]["token"]["id"], expires_at: body["access"]["token"]["expires"]}
         |> Config.set()
@@ -81,8 +88,11 @@ defmodule Rackspace.Api.Identity do
   end
 
   def validate_auth(auth) do
-    auth_safe = %{auth | api_key: "RETRACTED", password: "RETRACTED"}
-    Logger.debug("Auth: #{inspect(auth_safe)}")
+    # Allowlist what is logged: after the first auth this map also holds :token.
+    Logger.debug(
+      "Rackspace auth config: username=#{inspect(auth[:username])} " <>
+        "password_set=#{auth[:password] != nil} api_key_set=#{auth[:api_key] != nil}"
+    )
 
     if auth[:username] == nil and
          (auth[:password] == nil or auth[:api_key] == nil) do
