@@ -14,30 +14,22 @@ defmodule Rackspace.Api.CloudFiles.Object do
 
   def list(container, opts \\ []) do
     with {:ok, path} <- container_path(container),
-         {:ok, _auth} <- get_auth() do
-      region = opts[:region] || Application.get_env(:rackspace, :default_region)
-      url = "#{base_url(region)}/#{path}?format=json"
-      resp = request_get(url, opts)
-
-      case validate_resp(resp) do
-        {:ok, resp} ->
-          resp
-          |> Map.get(:body)
-          |> Enum.reduce([], fn object, acc ->
-            [
-              %__MODULE__{
-                container: container,
-                name: object["name"],
-                bytes: object["bytes"],
-                content_type: object["content_type"]
-              }
-              | acc
-            ]
-          end)
-
-        {:error, error} ->
-          error
-      end
+         {:ok, _auth} <- get_auth(),
+         region = opts[:region] || Application.get_env(:rackspace, :default_region),
+         url = "#{base_url(region)}/#{path}?format=json",
+         {:ok, data} <- validate_resp(request_get(url, opts)),
+         {:ok, items} <- listing_items(data.body) do
+      Enum.reduce(items, [], fn object, acc ->
+        [
+          %__MODULE__{
+            container: container,
+            name: object["name"],
+            bytes: object["bytes"],
+            content_type: object["content_type"]
+          }
+          | acc
+        ]
+      end)
     else
       {:error, error} -> error
     end
@@ -48,7 +40,7 @@ defmodule Rackspace.Api.CloudFiles.Object do
          {:ok, _auth} <- get_auth() do
       region = opts[:region] || Application.get_env(:rackspace, :default_region)
       url = "#{base_url(region)}/#{path}?format=json"
-      resp = request_get(url, opts)
+      resp = request_get(url, opts, raw: true)
 
       case validate_resp(resp) do
         {:ok, resp} ->
@@ -125,28 +117,78 @@ defmodule Rackspace.Api.CloudFiles.Object do
     end
   end
 
+  # Cloud Files accepts at most this many objects per bulk-delete request.
+  @bulk_delete_limit 10_000
+
+  @doc """
+  Deletes `objects` from `container` using the Cloud Files bulk-delete API.
+
+  Returns `{:ok, number_deleted}`. Objects that do not exist are not an error. Lists
+  longer than #{@bulk_delete_limit} are sent as several requests; if one fails, its
+  `%Rackspace.Error{}` is returned, and objects deleted by earlier requests stay deleted.
+  """
   def delete_multiple_objects(container, objects, opts \\ []) do
     with {:ok, paths} <- object_paths(container, objects),
          {:ok, _auth} <- get_auth() do
       region = opts[:region] || Application.get_env(:rackspace, :default_region)
-      body = Enum.join(paths, "\n")
       url = "#{base_url(region)}?format=json&bulk-delete=true"
-      resp = request_delete(url, [], %{content_type: "text/plain"}, body)
+      delete_opts = Keyword.put(opts, :content_type, "text/plain")
 
-      case validate_resp(resp) do
-        {:ok, resp} ->
-          case resp.body do
-            {:ok, body} -> {:ok, body["Number Deleted"]}
-            {_, error} -> {:error, error}
-          end
-
-        {:error, error} ->
-          error
-      end
+      paths
+      |> Enum.chunk_every(@bulk_delete_limit)
+      |> Enum.reduce_while({:ok, 0}, fn chunk, {:ok, total} ->
+        case bulk_delete(url, chunk, delete_opts) do
+          {:ok, deleted} -> {:cont, {:ok, total + deleted}}
+          {:error, error} -> {:halt, error}
+        end
+      end)
     else
       {:error, error} -> error
     end
   end
+
+  defp bulk_delete(url, paths, opts) do
+    with {:ok, resp} <- validate_resp(request_delete(url, [], opts, Enum.join(paths, "\n"))) do
+      bulk_delete_result(resp.body)
+    end
+  end
+
+  # Swift answers 200 even when deletions fail; the real outcome is in the JSON body.
+  defp bulk_delete_result(body) when is_binary(body) do
+    case Jason.decode(body) do
+      {:ok, decoded} when is_map(decoded) ->
+        bulk_delete_result(decoded)
+
+      _ ->
+        {:error,
+         %Rackspace.Error{code: 0, message: "unexpected bulk delete body: #{inspect(body)}"}}
+    end
+  end
+
+  defp bulk_delete_result(%{"Number Deleted" => deleted} = body) do
+    status = response_status_code(body["Response Status"])
+
+    if body["Errors"] in [nil, []] and status in 200..299 do
+      {:ok, deleted}
+    else
+      {:error, %Rackspace.Error{code: status, message: body}}
+    end
+  end
+
+  defp bulk_delete_result(body),
+    do:
+      {:error,
+       %Rackspace.Error{code: 0, message: "unexpected bulk delete body: #{inspect(body)}"}}
+
+  # "Response Status" is a status line such as "200 OK" or "400 Bad Request".
+  defp response_status_code(status_line) when is_binary(status_line) do
+    case Integer.parse(status_line) do
+      {code, _} -> code
+      :error -> 0
+    end
+  end
+
+  defp response_status_code(_), do: 0
 
   # Encodes and validates every name; the first invalid one aborts the whole bulk delete.
   defp object_paths(container, objects) do

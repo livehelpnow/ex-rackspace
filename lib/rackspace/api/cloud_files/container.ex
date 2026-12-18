@@ -30,29 +30,21 @@ defmodule Rackspace.Api.CloudFiles.Container do
     end
   """
   def list(opts \\ []) do
-    with {:ok, _auth} <- get_auth() do
-      region = opts[:region] || Application.get_env(:rackspace, :default_region)
-      url = "#{base_url(region)}?format=json"
-      resp = request_get(url, opts)
-
-      case validate_resp(resp) do
-        {:ok, data} ->
-          data
-          |> Map.get(:body)
-          |> Enum.reduce([], fn container, acc ->
-            [
-              %__MODULE__{
-                name: container["name"],
-                count: container["count"],
-                bytes: container["bytes"]
-              }
-              | acc
-            ]
-          end)
-
-        {:error, error} ->
-          error
-      end
+    with {:ok, _auth} <- get_auth(),
+         region = opts[:region] || Application.get_env(:rackspace, :default_region),
+         url = "#{base_url(region)}?format=json",
+         {:ok, data} <- validate_resp(request_get(url, opts)),
+         {:ok, items} <- listing_items(data.body) do
+      Enum.reduce(items, [], fn container, acc ->
+        [
+          %__MODULE__{
+            name: container["name"],
+            count: container["count"],
+            bytes: container["bytes"]
+          }
+          | acc
+        ]
+      end)
     else
       {:error, error} -> error
     end

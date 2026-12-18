@@ -101,6 +101,25 @@ defmodule Rackspace.Api.Base do
 
   defp encode_segment(segment), do: URI.encode(segment, &URI.char_unreserved?/1)
 
+  @doc false
+  # Items of a decoded JSON listing. An empty container or account answers 204 with an
+  # empty body; a listing served with a non-JSON content type is still a JSON string.
+  def listing_items(items) when is_list(items), do: {:ok, items}
+  def listing_items(body) when body in [nil, ""], do: {:ok, []}
+
+  def listing_items(body) when is_binary(body) do
+    case Jason.decode(body) do
+      {:ok, items} when is_list(items) ->
+        {:ok, items}
+
+      _ ->
+        {:error, %Rackspace.Error{code: 0, message: "unexpected listing body: #{inspect(body)}"}}
+    end
+  end
+
+  def listing_items(body),
+    do: {:error, %Rackspace.Error{code: 0, message: "unexpected listing body: #{inspect(body)}"}}
+
   defp invalid(kind, name, reason) do
     {:error,
      %Rackspace.Error{code: 0, message: "invalid #{kind} name #{inspect(name)}: #{reason}"}}
@@ -175,11 +194,13 @@ defmodule Rackspace.Api.Base do
 
             url = url |> query_params(params)
 
+            # raw: true (Object.get only) returns the stored bytes untouched. Without it Req
+            # decodes by content type: JSON to maps, zip/tar unpacked, gzip decompressed.
             Req.get(url,
               headers: %{"x-auth-token" => token, "content-type" => "application/json"},
               retry: false,
               receive_timeout: timeout,
-              raw: true
+              raw: Keyword.get(opts, :raw, false)
             )
 
           {:ok, _auth} ->

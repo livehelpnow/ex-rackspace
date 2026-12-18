@@ -50,16 +50,6 @@ defmodule Rackspace.Config do
     GenServer.call(__MODULE__, {:set, value})
   end
 
-  @doc """
-  Get Auth configuration values in tuple format.
-  """
-  def get_tuples do
-    case Rackspace.Config.get() do
-      nil -> []
-      tuples -> tuples |> Enum.map(fn {k, v} -> {k, to_charlist(v)} end)
-    end
-  end
-
   @impl true
   def init(state), do: {:ok, state}
 
