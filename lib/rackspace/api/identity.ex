@@ -1,13 +1,23 @@
 defmodule Rackspace.Api.Identity do
   use Rackspace.Api.Base, service: :cloud_auth_service
 
-  alias Rackspace.Config
   require Logger
 
-  def request do
-    auth =
-      Rackspace.Config.get()
-      |> validate_auth
+  @doc """
+  Authenticates now and stores the new token. Returns `{:ok}` or `{:error, %Rackspace.Error{}}`.
+
+  Goes through `Rackspace.Config.refresh/0`, so it is serialized with every other refresh.
+  API calls authenticate on their own when needed; there is no need to call this first.
+  """
+  def request, do: Rackspace.Config.refresh()
+
+  @doc false
+  # Called by Rackspace.Config inside its own process, with its state as `credentials`.
+  # Must not call Rackspace.Config (that would deadlock). Returns
+  # {:ok, %{token: token, expires_at: expires_at}} or {:error, %Rackspace.Error{}}, and
+  # stores the account, default region and service catalog in the Application env.
+  def authenticate(credentials) do
+    auth = validate_auth(credentials)
 
     json =
       case auth[:password] do
@@ -58,9 +68,6 @@ defmodule Rackspace.Api.Identity do
             "default region #{inspect(body["access"]["user"]["RAX-AUTH:defaultRegion"])}"
         )
 
-        %{token: body["access"]["token"]["id"], expires_at: body["access"]["token"]["expires"]}
-        |> Config.set()
-
         account = [id: body["access"]["user"]["id"], name: body["access"]["user"]["name"]]
         Application.put_env(:rackspace, :account, account)
 
@@ -80,7 +87,8 @@ defmodule Rackspace.Api.Identity do
           )
         end)
 
-        {:ok}
+        {:ok,
+         %{token: body["access"]["token"]["id"], expires_at: body["access"]["token"]["expires"]}}
 
       {:error, error} ->
         {:error, error}

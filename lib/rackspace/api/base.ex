@@ -137,34 +137,33 @@ defmodule Rackspace.Api.Base do
         |> Map.get("publicURL")
       end
 
-      defp expired? do
-        if expire_date = Rackspace.Config.get()[:expires_at] do
-          {:ok, date, _} = DateTime.from_iso8601(expire_date)
-          DateTime.compare(date, DateTime.utc_now()) == :lt
-        else
-          false
+      # {:ok, %{token: token}} or {:error, %Rackspace.Error{}}; never raises. Public
+      # functions call this before base_url/1, since the service catalog only exists
+      # after a successful auth. Rackspace.Config refreshes serially, 5 minutes early.
+      defp get_auth do
+        with {:ok, token} <- Rackspace.Config.token(), do: {:ok, %{token: token}}
+      end
+
+      # Sends a request with the current token. On a 401 (the token was revoked or
+      # expired early) it drops that token and sends the request once more with a new
+      # one. Bodies here are binaries, so a resend is safe, and a 401 means Rackspace
+      # did not act on the first attempt.
+      defp authorized(send_request) do
+        with {:ok, token} <- Rackspace.Config.token() do
+          case send_request.(token) do
+            {:ok, %Req.Response{status: 401}} ->
+              Rackspace.Config.invalidate_token(token)
+              with {:ok, new_token} <- Rackspace.Config.token(), do: send_request.(new_token)
+
+            response ->
+              response
+          end
         end
       end
 
-      # Returns {:ok, auth} or {:error, %Rackspace.Error{}} carrying the identity failure.
-      # Never raises: this runs inside the host application's processes.
-      defp get_auth do
-        auth = Rackspace.Config.get()
-
-        if auth[:token] == nil || expired?() do
-          case Rackspace.Api.Identity.request() do
-            {:ok} ->
-              {:ok, Rackspace.Config.get()}
-
-            {:error, %Rackspace.Error{} = error} ->
-              {:error, error}
-
-            {:error, other} ->
-              {:error, %Rackspace.Error{code: 0, message: inspect(other)}}
-          end
-        else
-          {:ok, auth}
-        end
+      defp request_timeout(opts) do
+        timeout = Application.get_env(:rackspace, :timeout) || 5_000
+        Keyword.get(opts, :timout, timeout)
       end
 
       defp validate_resp(resp) do
@@ -177,7 +176,7 @@ defmodule Rackspace.Api.Base do
             # validation and conflict errors in case 4XX errors and 500 should have empty body
             {:error, %Rackspace.Error{code: status_code, message: message}}
 
-          # Auth and token errors from get_auth/0 pass through with their code intact.
+          # Auth errors from Rackspace.Config.token/0 pass through with their code intact.
           {:error, %Rackspace.Error{} = error} ->
             {:error, error}
 
@@ -187,120 +186,79 @@ defmodule Rackspace.Api.Base do
       end
 
       defp request_get(url, params \\ [], opts \\ []) do
-        case get_auth() do
-          {:ok, %{token: token}} when is_nil(token) == false ->
-            timeout = Application.get_env(:rackspace, :timeout) || 5_000
-            timeout = Keyword.get(opts, :timout, timeout)
+        timeout = request_timeout(opts)
+        url = url |> query_params(params)
 
-            url = url |> query_params(params)
-
-            # raw: true (Object.get only) returns the stored bytes untouched. Without it Req
-            # decodes by content type: JSON to maps, zip/tar unpacked, gzip decompressed.
-            Req.get(url,
-              headers: %{"x-auth-token" => token, "content-type" => "application/json"},
-              retry: false,
-              receive_timeout: timeout,
-              raw: Keyword.get(opts, :raw, false)
-            )
-
-          {:ok, _auth} ->
-            {:error, %Rackspace.Error{code: 0, message: "token_expired"}}
-
-          {:error, error} ->
-            {:error, error}
-        end
+        authorized(fn token ->
+          # raw: true (Object.get only) returns the stored bytes untouched. Without it Req
+          # decodes by content type: JSON to maps, zip/tar unpacked, gzip decompressed.
+          Req.get(url,
+            headers: %{"x-auth-token" => token, "content-type" => "application/json"},
+            retry: false,
+            receive_timeout: timeout,
+            raw: Keyword.get(opts, :raw, false)
+          )
+        end)
       end
 
       defp request_post(url, body \\ <<>>, params \\ [], opts \\ []) do
-        case get_auth() do
-          {:ok, %{token: token}} when is_nil(token) == false ->
-            timeout = Application.get_env(:rackspace, :timeout) || 5_000
-            timeout = Keyword.get(opts, :timout, timeout)
+        timeout = request_timeout(opts)
+        url = url |> query_params(params)
 
-            url = url |> query_params(params)
-
-            Req.post(url,
-              body: body,
-              headers: %{"x-auth-token" => token},
-              retry: false,
-              receive_timeout: timeout
-            )
-
-          {:ok, _auth} ->
-            {:error, %Rackspace.Error{code: 0, message: "token_expired"}}
-
-          {:error, error} ->
-            {:error, error}
-        end
+        authorized(fn token ->
+          Req.post(url,
+            body: body,
+            headers: %{"x-auth-token" => token},
+            retry: false,
+            receive_timeout: timeout
+          )
+        end)
       end
 
       defp request_put(url, body \\ <<>>, params \\ [], opts \\ []) do
-        case get_auth() do
-          {:ok, %{token: token}} when is_nil(token) == false ->
-            timeout = Application.get_env(:rackspace, :timeout) || 5_000
-            timeout = Keyword.get(opts, :timout, timeout)
-            expire_at = Keyword.get(params, :expire_at, 63_072_000)
+        timeout = request_timeout(opts)
+        expire_at = Keyword.get(params, :expire_at, 63_072_000)
+        url = url |> query_params(params)
 
-            url = url |> query_params(params)
+        headers =
+          if expire_at == nil do
+            %{"Content-Length" => params[:length], "Content-Type" => params[:content_type]}
+          else
+            %{
+              "x-delete-after" => expire_at,
+              "Content-Length" => params[:length],
+              "Content-Type" => params[:content_type]
+            }
+          end
 
-            headers =
-              if expire_at == nil do
-                %{
-                  "x-auth-token" => token,
-                  "Content-Length" => params[:length],
-                  "Content-Type" => params[:content_type]
-                }
-              else
-                %{
-                  "x-auth-token" => token,
-                  "x-delete-after" => expire_at,
-                  "Content-Length" => params[:length],
-                  "Content-Type" => params[:content_type]
-                }
-              end
-
-            Req.put(url,
-              headers: headers,
-              body: body,
-              retry: false,
-              receive_timeout: timeout
-            )
-
-          {:ok, _auth} ->
-            {:error, %Rackspace.Error{code: 0, message: "token_expired"}}
-
-          {:error, error} ->
-            {:error, error}
-        end
+        authorized(fn token ->
+          Req.put(url,
+            headers: Map.put(headers, "x-auth-token", token),
+            body: body,
+            retry: false,
+            receive_timeout: timeout
+          )
+        end)
       end
 
       defp request_delete(url, params \\ [], opts \\ [], body \\ <<>>) do
-        case get_auth() do
-          {:ok, %{token: token}} when is_nil(token) == false ->
-            content_type = opts[:content_type] || "application/json"
-            accept = opts[:accept] || "application/json"
-            timeout = Application.get_env(:rackspace, :timeout) || 5_000
-            timeout = Keyword.get(opts, :timout, timeout)
+        content_type = opts[:content_type] || "application/json"
+        accept = opts[:accept] || "application/json"
+        timeout = request_timeout(opts)
+        url = url |> query_params(params)
 
-            url = url |> query_params(params)
-
-            Req.delete(url,
-              body: body,
-              headers: %{
-                "x-auth-token" => token,
-                "accept" => accept,
-                "content-type" => content_type
-              },
-              retry: false,
-              receive_timeout: timeout
-            )
-
-          {:ok, _auth} ->
-            {:error, %Rackspace.Error{code: 0, message: "token_expired"}}
-
-          {:error, error} ->
-            {:error, error}
-        end
+        authorized(fn token ->
+          Req.delete(url,
+            body: body,
+            headers: %{
+              "x-auth-token" => token,
+              "accept" => accept,
+              "content-type" => content_type
+            },
+            retry: false,
+            receive_timeout: timeout
+          )
+        end)
       end
 
       defp query_params(url, params) do
