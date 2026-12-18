@@ -56,25 +56,33 @@ defmodule Rackspace.Api.CloudFiles.Container do
   end
 
   def put(container, opts \\ []) do
-    get_auth()
-    region = opts[:region] || Application.get_env(:rackspace, :default_region)
-    url = "#{base_url(region)}/#{container}?format=json"
-    resp = request_put(url, <<>>, opts)
+    with {:ok, path} <- container_path(container) do
+      get_auth()
+      region = opts[:region] || Application.get_env(:rackspace, :default_region)
+      url = "#{base_url(region)}/#{path}?format=json"
+      resp = request_put(url, <<>>, opts)
 
-    case validate_resp(resp) do
-      {:ok, _} -> {:ok, :created}
+      case validate_resp(resp) do
+        {:ok, _} -> {:ok, :created}
+        {:error, error} -> error
+      end
+    else
       {:error, error} -> error
     end
   end
 
   def delete(container, opts \\ []) do
-    get_auth()
-    region = opts[:region] || Application.get_env(:rackspace, :default_region)
-    url = "#{base_url(region)}/#{container}?format=json"
-    resp = request_delete(url, opts)
+    with {:ok, path} <- container_path(container) do
+      get_auth()
+      region = opts[:region] || Application.get_env(:rackspace, :default_region)
+      url = "#{base_url(region)}/#{path}?format=json"
+      resp = request_delete(url, opts)
 
-    case validate_resp(resp) do
-      {:ok, _} -> {:ok, :deleted}
+      case validate_resp(resp) do
+        {:ok, _} -> {:ok, :deleted}
+        {:error, error} -> error
+      end
+    else
       {:error, error} -> error
     end
   end

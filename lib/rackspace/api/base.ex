@@ -42,6 +42,70 @@ defmodule Rackspace.Api.Base do
     end
     ```
   """
+
+  @doc """
+  Validates a container name and percent-encodes it as a single URL path segment.
+
+  Returns `{:ok, encoded}`, or `{:error, %Rackspace.Error{}}` when the name is empty,
+  contains `/`, or is a `.`/`..` dot segment (which could address the account instead).
+  """
+  def container_path(container) do
+    with {:ok, name} <- name_to_string(container, "container"),
+         :ok <- check_segment(name, "container") do
+      if String.contains?(name, "/") do
+        invalid("container", name, "must not contain \"/\"")
+      else
+        {:ok, encode_segment(name)}
+      end
+    end
+  end
+
+  @doc """
+  Validates container and object names and builds the encoded `container/object` URL path.
+
+  `/` inside an object name is kept as a literal separator (Cloud Files pseudo-folders);
+  every other reserved character is percent-encoded. Empty names and `.`/`..` segments
+  are rejected so a crafted name cannot address a different container or object.
+  """
+  def object_path(container, object) do
+    with {:ok, container} <- container_path(container),
+         {:ok, name} <- name_to_string(object, "object"),
+         {:ok, segments} <- object_segments(name) do
+      {:ok, container <> "/" <> Enum.map_join(segments, "/", &encode_segment/1)}
+    end
+  end
+
+  defp object_segments(name) do
+    segments = String.split(name, "/")
+
+    if Enum.any?(segments, &(&1 in [".", ".."])) do
+      invalid("object", name, "must not contain \".\" or \"..\" path segments")
+    else
+      {:ok, segments}
+    end
+  end
+
+  defp name_to_string(name, kind) when is_binary(name) or is_atom(name) or is_integer(name) do
+    case to_string(name) do
+      "" -> invalid(kind, name, "must not be empty")
+      name -> {:ok, name}
+    end
+  end
+
+  defp name_to_string(name, kind), do: invalid(kind, name, "must be a string")
+
+  defp check_segment(name, kind) when name in [".", ".."],
+    do: invalid(kind, name, "must not be \".\" or \"..\"")
+
+  defp check_segment(_name, _kind), do: :ok
+
+  defp encode_segment(segment), do: URI.encode(segment, &URI.char_unreserved?/1)
+
+  defp invalid(kind, name, reason) do
+    {:error,
+     %Rackspace.Error{code: 0, message: "invalid #{kind} name #{inspect(name)}: #{reason}"}}
+  end
+
   defmacro __using__(service: service) do
     quote do
       import unquote(__MODULE__)
@@ -56,7 +120,7 @@ defmodule Rackspace.Api.Base do
 
       defp expired? do
         if expire_date = Rackspace.Config.get()[:expires_at] do
-          {:ok, date, _} =DateTime.from_iso8601(expire_date)
+          {:ok, date, _} = DateTime.from_iso8601(expire_date)
           DateTime.compare(date, DateTime.utc_now()) == :lt
         else
           false
@@ -142,11 +206,21 @@ defmodule Rackspace.Api.Base do
             expire_at = Keyword.get(params, :expire_at, 63_072_000)
 
             url = url |> query_params(params)
+
             headers =
               if expire_at == nil do
-                %{"x-auth-token" => token, "Content-Length" => params[:length], "Content-Type" => params[:content_type]}
+                %{
+                  "x-auth-token" => token,
+                  "Content-Length" => params[:length],
+                  "Content-Type" => params[:content_type]
+                }
               else
-                %{"x-auth-token" => token, "x-delete-after" => expire_at, "Content-Length" => params[:length], "Content-Type" => params[:content_type]}
+                %{
+                  "x-auth-token" => token,
+                  "x-delete-after" => expire_at,
+                  "Content-Length" => params[:length],
+                  "Content-Type" => params[:content_type]
+                }
               end
 
             Req.put(url,
@@ -173,7 +247,11 @@ defmodule Rackspace.Api.Base do
 
             Req.delete(url,
               body: body,
-              headers: %{"x-auth-token" => token, "accept" => accept, "content-type" => content_type},
+              headers: %{
+                "x-auth-token" => token,
+                "accept" => accept,
+                "content-type" => content_type
+              },
               retry: false,
               receive_timeout: timeout
             )
@@ -185,7 +263,7 @@ defmodule Rackspace.Api.Base do
 
       defp query_params(url, params) do
         Enum.reduce(params, url, fn {k, v}, acc ->
-          acc = "#{acc}&#{k}=#{v}"
+          "#{acc}&#{URI.encode_www_form(to_string(k))}=#{URI.encode_www_form(to_string(v))}"
         end)
       end
     end
